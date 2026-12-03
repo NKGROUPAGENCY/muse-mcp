@@ -17,13 +17,12 @@ board, re-derive behaviour from a current Muse web bundle (see `docs/PROTOCOL.md
 
 ## Status
 
-- 129 automated tests pass on Linux (2 more need a real prompt file and are skipped without one), using mocked
+- 146 automated tests pass on Linux (2 more need a real prompt file and are skipped without one), using mocked
   gateways and a simulated Muse. `.github/workflows/tests.yml` runs them on Linux, Windows and macOS for every push.
 - **Not yet proven against the real Muse:** generated reference images, a keyframe with two references, clips that
   inherit references, a whole ad through the queue, late-file recovery after a real timeout, the `user_ok` retake path.
-- **Known issue:** a shot take that was running when the server stopped stays marked `running`. `muse_shot_run`
-  refuses it (`TAKE_EXISTS`), `muse_shot_recover` refuses it (`NOT_RECOVERABLE`). Workaround: read the project chat
-  with `muse_history`, then run that take again with `force=true`.
+- A shot take that was running when the server stopped is marked `timeout` (interrupted) after a minute, and
+  `muse_shot_recover` can fetch its file from Muse's chat. It is not yet proven against a real restart.
 - Muse often returns a 10-second clip when 5 seconds were asked, and every clip carries an audio track. The record
   stores the measured length; removing the track is not built.
 
@@ -95,7 +94,7 @@ form. All `env` keys are optional (see Configuration).
 
 | Tool | Purpose |
 | --- | --- |
-| `muse_status()` | Authentication, VM health, identity, session count, unread state. |
+| `muse_status(raw=false)` | Authentication, a compact VM health summary, identity, session count, unread state. `raw=true` returns Muse's full health payload (about 90 KB). |
 | `muse_threads(include_archived=false)` | Side chats with `session_id`, title, pinned/archived flags. |
 | `muse_send(message, thread=None, wait_seconds=90, fire_and_forget=false)` | Send to the main chat or a side chat (session ID or alias) and wait for the genuine reply. A timeout confirms the message was sent; it never cancels Muse's task. |
 | `muse_history(thread=None, limit=20, raw=false)` | Chat events with sequence, role, text and timestamps. |
@@ -167,7 +166,7 @@ needs `user_ok=`, the user's own words. The prompt-file format, gates and recove
 ## Development
 
 ```bash
-python -m unittest discover -s tests          # 129 tests, no Muse account needed (about 70-80 s)
+python -m unittest discover -s tests          # 146 tests, no Muse account needed (about 70-80 s)
 muse-mcp doctor                               # after authenticating
 python scripts/smoke_test.py                  # read-only live check
 ```

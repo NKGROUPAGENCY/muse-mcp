@@ -17,9 +17,12 @@ def get_client() -> MuseClient:
 
 
 @mcp.tool()
-def muse_status() -> Dict[str, Any]:
-    """Return Muse authentication, VM reachability, identity, sessions, and unread state."""
-    return get_client().status()
+def muse_status(raw: bool = False) -> Dict[str, Any]:
+    """Return Muse authentication, VM reachability, a compact health summary, identity, session count and unread state.
+
+    raw=true returns Muse's complete vm.health payload instead of the summary; it is very large (about 90 KB).
+    """
+    return get_client().status(raw=raw)
 
 
 @mcp.tool()

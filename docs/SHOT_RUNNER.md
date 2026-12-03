@@ -95,8 +95,14 @@ take's normal name, takes the verdict from Muse's reply, measures a clip and mar
 
 Treat a take whose Muse verdict is `UNKNOWN` as a red flag and check that the file is the right shot.
 
-**Known issue:** a take left `running` by a server restart stays `running`. Check the chat with `muse_history`; if the
-file never arrived, run that take again with `force=true`.
+**Interrupted takes.** If the server stops or restarts while a take is `running`, no job is left to finish it. A take
+marked `running` or `starting` that no live job in the server owns, and that is older than 60 seconds, is marked `timeout`
+with `orphaned: true` (shown as `interrupted: true` in `muse_shots_status`) the next time the project is read, run or
+recovered. The chat position of a take is saved just before its message is sent, so `muse_shot_recover` can look for the
+file Muse may have made while the server was down; the 180-second rule above then asks for a recover before a rerun. A
+take from an older version has no saved position: `muse_shot_recover` says `NO_RECOVERY_INFO`, and it can simply be run
+again. Run one server per project folder: a second server cannot see the first one's live jobs and would call its takes
+interrupted after a minute.
 
 ## Batching
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.2.1
+
+- **`muse_status` is compact.** Muse's `vm.health` payload is about 90 KB; the tool now returns every plain field, each
+  component's state, the components that are not alive and a few resource figures (about 4 KB). `muse_status(raw=true)`
+  returns the full payload.
+- **Interrupted takes are handled.** A take left `running` by a server stop used to refuse every run (`TAKE_EXISTS`) and
+  every recover (`NOT_RECOVERABLE`). It is now marked `timeout` (`orphaned`, shown as `interrupted`) after 60 seconds when
+  no live job owns it, and the chat position is saved at send time so `muse_shot_recover` can fetch its file.
+- Tests that need symlinks are skipped where Windows refuses to create them.
+- `muse_mcp.__version__` was still `0.1.0`; it now matches `pyproject.toml`.
+- 17 new tests (146 in total).
+
 ## 0.2.0
 
 Adds two layers on top of the core tools and a test suite for them.
@@ -16,7 +28,7 @@ Adds two layers on top of the core tools and a test suite for them.
 - Pillow added to the dependencies. `install.sh` now installs from the checkout it lives in.
 - GitHub Actions workflow running the tests on Linux, Windows and macOS.
 
-Known issue: a take left `running` by a server restart needs `force=true` to be run again (see `docs/SHOT_RUNNER.md`).
+Known issue in 0.2.0, fixed in 0.2.1: a take left `running` by a server restart needed `force=true` to be run again.
 
 ## 0.1.0
 

@@ -958,6 +958,12 @@ def _generate_job(
         if resolved:
             params["session_id"] = resolved
         _touch(job, stage="sending to Muse", baseline_seq=baseline, _sent=time.time())
+        hook = job.get("_on_baseline")        # lets the shot runner save the chat position BEFORE the message goes out
+        if hook:
+            try:
+                hook(baseline)
+            except Exception:
+                pass
         handle.get()._open("chat.stream", body=params)
         _touch(job, stage="waiting for Muse")
 

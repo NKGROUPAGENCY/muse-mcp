@@ -61,6 +61,8 @@ nothing is deleted or overwritten; fire at most about 6 clips at once or pass `q
 
 - The gateway API is unversioned. If whole classes of calls fail at once the protocol drifted: see
   `docs/PROTOCOL.md`; do not guess at crypto or framing.
-- A take left `running` after a server restart must be re-run with `force=true` once the chat shows nothing arrived.
+- A take that was running when the server stopped shows as `timeout` with `interrupted: true` after about a minute. Use
+  `muse_shot_recover` on it first (its chat position is saved when the message is sent), then run it again if nothing arrived.
+- `muse_status` returns a compact health summary; `muse_status(raw=true)` returns Muse's full (very large) payload.
 - Muse often returns 10-second clips when 5 seconds were asked: trust `measured.seconds` in the take record.
 - Writes act as the user in their agent: announce them, never loop them, respect rate limits.

@@ -100,6 +100,34 @@ def _updated_time(session: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+_HEALTH_RESOURCE_KEYS = ("cpu_usage_percent", "memory_usage_percent", "memory_available_percent", "disk_available_percent",
+                         "load_factor_5m", "oom_kill_count")
+
+
+def _compact_health(health: Any) -> Any:
+    """Muse's vm.health payload is huge (about 90 KB of nested detail). Keep what answers 'is it up and well': every
+    plain field, each component's name and state, and a few resource figures. muse_status(raw=true) returns everything."""
+    if not isinstance(health, dict) or set(health) == {"error"}:
+        return health
+    out: Dict[str, Any] = {k: v for k, v in health.items() if not isinstance(v, (dict, list))}
+    components = health.get("components")
+    if isinstance(components, list):
+        rows = [{k: c[k] for k in ("name", "healthy", "active_state", "crash_loop") if k in c}
+                for c in components if isinstance(c, dict)]
+        out["components"] = rows
+        out["components_not_alive"] = [r.get("name") for r in rows
+                                       if str(r.get("healthy", "ALIVE")).upper() != "ALIVE"
+                                       or str(r.get("crash_loop", "NONE")).upper() != "NONE"]
+    resources = health.get("resources")
+    if isinstance(resources, dict):
+        out["resources"] = {k: resources[k] for k in _HEALTH_RESOURCE_KEYS if k in resources}
+    omitted = sorted(k for k, v in health.items() if isinstance(v, (dict, list)))
+    if omitted:
+        out["omitted_sections"] = omitted
+        out["note"] = "health is summarised; call muse_status(raw=true) for the full payload (very large)"
+    return out
+
+
 def _unread_count(value: Any) -> Optional[int]:
     if isinstance(value, bool):
         return int(value)
@@ -171,7 +199,7 @@ class MuseClient:
         except Exception as exc:
             return _exception_error(exc, thread=thread)
 
-    def status(self) -> Dict[str, Any]:
+    def status(self, raw: bool = False) -> Dict[str, Any]:
         def operation(gateway: Any, _config: Dict[str, Any]) -> Dict[str, Any]:
             sessions = gateway.call_json("sessions.list")
             unread = gateway.call_json("chat.unread_count")
@@ -185,7 +213,7 @@ class MuseClient:
                 "ok": True,
                 "authenticated": True,
                 "vm_id": gateway.vm_id,
-                "vm": {"id": gateway.vm_id, "reachable": True, "health": health},
+                "vm": {"id": gateway.vm_id, "reachable": True, "health": health if raw else _compact_health(health)},
                 "identity": identity,
                 "session_count": len(session_rows) if isinstance(session_rows, list) else None,
                 "unread": unread,

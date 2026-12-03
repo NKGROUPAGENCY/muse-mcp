@@ -1488,5 +1488,142 @@ class LateFileGuardTests(Fast):
         self.assertEqual(sorted(os.listdir(os.path.join(self.root, "demo", "keyframes"))), ["K1.png"])
 
 
+
+class InterruptedTakeTests(Fast):
+    """A take left 'running' by a server stop used to refuse every run and every recover. It is now called interrupted."""
+    run_shot = ShotTests.run_shot
+    status = ShotTests.status
+    manifest = ShotTests.manifest
+    import_it = ShotTests.import_it
+
+    OLD = "2026-01-01T00:00:00+00:00"
+
+    def setUp(self):
+        super().setUp()
+        self.write("demo/PROMPTS.md", PROMPTS)
+        self._seq = 100
+        shots.LATE_FILE_WINDOW_SECONDS = 180.0
+
+    def set_takes(self, takes):
+        m = self.manifest()
+        m["keyframes"]["K1"]["takes"] = takes
+        with open(os.path.join(self.root, "demo", "shots.json"), "w", encoding="utf-8") as fh:
+            json.dump(m, fh)
+
+    def test_a_cut_off_take_becomes_a_timeout_and_the_shot_can_run_again(self):
+        self.import_it()
+        self.set_takes([{"take": 1, "state": "running", "job_id": "dead-job", "at": self.OLD}])
+        row = self.status()["shots"][0]["takes"][0]
+        self.assertEqual((row["state"], row.get("interrupted")), ("timeout", True), row)
+        take = self.manifest()["keyframes"]["K1"]["takes"][0]
+        self.assertEqual((take["state"], take["orphaned"]), ("timeout", True))
+        self.assertIn("interrupted", take["error"])
+        res = self.run_shot("keyframe", "K1", media="workspace/imagine_media/k1.webp")        # no force=true needed any more
+        self.assertEqual((res["state"], res["shot"]["take"]), ("done", 1), res)
+
+    def test_run_alone_clears_a_cut_off_take_without_a_status_call_first(self):
+        self.import_it()
+        self.set_takes([{"take": 1, "state": "running", "job_id": "dead-job", "at": self.OLD}])
+        res = self.run_shot("keyframe", "K1", media="workspace/imagine_media/k1.webp")
+        self.assertEqual(res["state"], "done", res)
+        self.assertEqual(self.manifest()["keyframes"]["K1"]["takes"][0]["earlier_attempts"][0]["state"], "timeout")
+
+    def test_a_take_that_just_started_is_left_alone(self):
+        self.import_it()
+        self.set_takes([{"take": 1, "state": "running", "job_id": "other", "at": shots._now()}])
+        res = self.run_shot("keyframe", "K1", take=1, media="workspace/imagine_media/k1.webp")
+        self.assertEqual(res["error"]["code"], "TAKE_EXISTS", res)
+        self.assertEqual(self.run_shot("keyframe", "K1")["error"]["code"], "FIX_REQUIRED")      # by default the next number is a retake
+        self.assertEqual(self.manifest()["keyframes"]["K1"]["takes"][0]["state"], "running")
+
+    def test_a_job_that_is_still_running_here_is_never_reaped(self):
+        self.import_it()
+        dl._JOBS["live-job"] = {"job_id": "live-job", "state": "running", "_started": 0}
+        try:
+            self.set_takes([{"take": 1, "state": "running", "job_id": "live-job", "at": self.OLD}])
+            res = self.run_shot("keyframe", "K1", take=1, media="workspace/imagine_media/k1.webp")
+            self.assertEqual(res["error"]["code"], "TAKE_EXISTS", res)
+            self.assertEqual(self.status()["shots"][0]["takes"][0]["state"], "running")
+        finally:
+            dl._JOBS.pop("live-job", None)
+
+    def test_a_take_this_server_is_starting_is_never_reaped(self):
+        self.import_it()
+        self.set_takes([{"take": 1, "state": "starting", "at": self.OLD}])
+        shots._STARTING.add((os.path.join(self.root, "demo"), "keyframe", "K1", 1))
+        try:
+            self.assertEqual(self.status()["shots"][0]["takes"][0]["state"], "starting")
+        finally:
+            shots._STARTING.clear()
+        self.assertEqual(self.status()["shots"][0]["takes"][0]["state"], "timeout")      # once nothing is starting it, it is cut off
+
+    def test_the_chat_position_is_saved_before_the_message_is_sent(self):
+        self.import_it()
+        seen = []
+        real = shots._record_baseline
+
+        def spy(ctx, job, baseline):
+            seen.append((len(self.gw.opened), baseline))      # how many messages had gone out when the position was saved
+            return real(ctx, job, baseline)
+        shots._record_baseline = spy
+        try:
+            res = self.run_shot("keyframe", "K1", media="workspace/imagine_media/k1.webp")
+        finally:
+            shots._record_baseline = real
+        self.assertEqual(res["state"], "done", res)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0][0], 0, seen)                  # saved first, sent second
+        take = self.manifest()["keyframes"]["K1"]["takes"][0]
+        self.assertTrue(take["session_id"] and take["baseline_seq"] == seen[0][1])
+
+    def test_record_baseline_only_touches_its_own_running_take(self):
+        self.import_it()
+        self.set_takes([{"take": 1, "state": "running", "job_id": "mine", "at": shots._now()},
+                        {"take": 2, "state": "running", "job_id": "other", "at": shots._now()}])
+        ctx = {"pdir": os.path.join(self.root, "demo"), "kind": "keyframe", "sid": "K1", "take": 1, "session_id": "s-1"}
+        shots._record_baseline(ctx, {"job_id": "mine"}, 42)
+        takes = self.manifest()["keyframes"]["K1"]["takes"]
+        self.assertEqual((takes[0].get("baseline_seq"), takes[0].get("session_id")), (42, "s-1"))
+        self.assertNotIn("baseline_seq", takes[1])
+
+    def test_a_cut_off_take_with_a_saved_position_is_recovered_from_the_chat(self):
+        self.import_it()
+        self.assertEqual(self.run_shot("keyframe", "K1", reply="working on it")["state"], "no_files")
+        take = self.manifest()["keyframes"]["K1"]["takes"][0]
+        self.set_takes([{"take": 1, "state": "running", "job_id": "dead-job", "at": self.OLD,
+                         "session_id": take["session_id"], "baseline_seq": take["baseline_seq"]}])
+        row = self.status()["shots"][0]["takes"][0]
+        self.assertEqual((row["state"], row.get("interrupted")), ("timeout", True))
+        self.assertIn("muse_shot_recover", row["can_recover"])
+        self.assertIn("muse_shot_recover", self.status()["next"])
+        again = self.run_shot("keyframe", "K1", media="workspace/imagine_media/k1.webp")
+        self.assertEqual(again["error"]["code"], "LATE_FILE_POSSIBLE", again)            # recover first: the file may be in the chat
+        self.gw.files["workspace/imagine_media/late.webp"] = BytesFile(real_webp())
+        self.gw.events += [assistant_text(150, "**K1 take 1 — PASS** [Certain]. 1152×2048 verified."),
+                           presentation_image(151, "workspace/imagine_media/late.webp")]
+        res = shots.tool_shot_recover(self.client, "demo", "keyframe", "K1", None, 0)
+        self.assertTrue(res.get("job_id"), res)
+        self.assertEqual(dl.tool_status(res["job_id"], 60)["state"], "done")
+        take = self.manifest()["keyframes"]["K1"]["takes"][0]
+        self.assertEqual((take["state"], take["local"], take["recovered"]), ("done", "keyframes/K1.png", True))
+        self.assertNotIn("orphaned", take)
+        self.assertNotIn("interrupted", self.status()["shots"][0]["takes"][0])
+
+    def test_a_cut_off_take_without_a_saved_position_says_what_to_do(self):
+        self.import_it()
+        self.set_takes([{"take": 1, "state": "running", "job_id": "dead-job", "at": self.OLD}])
+        res = shots.tool_shot_recover(self.client, "demo", "keyframe", "K1", None, 0)
+        self.assertEqual(res["error"]["code"], "NO_RECOVERY_INFO", res)
+        self.assertIn("muse_collect", res["error"]["message"])
+
+    def test_finished_takes_are_never_touched(self):
+        self.import_it()
+        before = [{"take": 1, "state": "done", "at": self.OLD, "local": "keyframes/K1.png"},
+                  {"take": 2, "state": "failed", "at": self.OLD}]
+        self.set_takes(before)
+        self.status()
+        self.assertEqual(self.manifest()["keyframes"]["K1"]["takes"], before)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

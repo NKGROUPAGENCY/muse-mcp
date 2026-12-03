@@ -43,7 +43,9 @@ LIVE_STATES = ("done", "running", "starting")           # takes that use up a ta
 RECOVERABLE = ("timeout", "no_files", "failed")         # takes with no file: the number is free again, the file may still come
 VERDICT_GRACE_SECONDS = 120.0                           # after the file arrives, wait this long (at most) for Muse's verdict line
 LATE_FILE_WINDOW_SECONDS = 180.0                        # a take that ended with no file may still be delivered by Muse this long after; a rerun inside it can receive that file
+ORPHAN_GRACE_SECONDS = 60.0                             # a take marked running/starting with no live job here is called interrupted after this long
 _LOCK = threading.RLock()
+_STARTING: set = set()                                  # (project folder, kind, shot id, take) of takes this server is just starting
 
 
 class ShotError(Exception):
@@ -283,6 +285,49 @@ def _mutate(pdir: str, fn: Callable[[Dict[str, Any]], Any]) -> Any:
         out = fn(data)
         _save(pdir, data)
         return out
+
+
+def _job_is_live(job_id: Any) -> bool:
+    """True while this server is running that generate/recover job."""
+    if not job_id:
+        return False
+    with dl._JOBS_LOCK:
+        job = dl._JOBS.get(str(job_id))
+        return bool(job) and job.get("state") == "running"
+
+
+def _reap_orphans(pdir: str, m: Dict[str, Any]) -> bool:
+    """A take marked running (or starting) that no job in this server is working on was cut off: the server was stopped
+    or restarted, or the client closed, while it ran. Mark it timeout so it can be recovered or made again, instead of
+    leaving it 'running' for ever (which refused every run and every recover). Returns True if anything changed."""
+    now, changed = datetime.now(timezone.utc), False
+    for kind in ("ref", "keyframe", "clip"):
+        for sid, shot in m[KIND_KEY[kind]].items():
+            for t in shot.get("takes", []):
+                if t.get("state") not in ("starting", "running"):
+                    continue
+                if _job_is_live(t.get("job_id")) or (pdir, kind, sid, t["take"]) in _STARTING:
+                    continue
+                try:
+                    age = (now - datetime.fromisoformat(t.get("at") or "")).total_seconds()
+                except (TypeError, ValueError):
+                    age = ORPHAN_GRACE_SECONDS            # no readable start time: treat it as old enough
+                if age < ORPHAN_GRACE_SECONDS:
+                    continue
+                t.update(state="timeout", finished_at=_now(), orphaned=True,
+                         error="interrupted: the server stopped (or lost the job) while this take was running")
+                changed = True
+    return changed
+
+
+def _load_reaped(pdir: str) -> Dict[str, Any]:
+    """Load shots.json after turning any cut-off running takes into timeouts (saved if something changed)."""
+    with _LOCK:
+        m = _load(pdir)
+        if _reap_orphans(pdir, m):
+            m["updated"] = _now()
+            _save(pdir, m)
+        return m
 
 
 def _next_take_number(takes: List[Dict[str, Any]]) -> int:
@@ -653,7 +698,7 @@ def tool_shot_run(client: Any, project: Any, kind: Any, shot_id: Any, take: Any,
         user_ok = user_ok.strip() if isinstance(user_ok, str) and user_ok.strip() else None
 
         with _LOCK:
-            m = _load(pdir)
+            m = _load_reaped(pdir)
             shot = _shot(m, kind, shot_id)
             planned = int(shot.get("planned_takes") or 1)
             takes = shot.get("takes", [])
@@ -706,6 +751,8 @@ def tool_shot_run(client: Any, project: Any, kind: Any, shot_id: Any, take: Any,
             shot["takes"] = sorted([t for t in takes if t["take"] != number] + [placeholder], key=lambda t: t["take"])
             m["updated"] = _now()
             _save(pdir, m)
+            starting_key = (pdir, kind, shot["id"], number)
+            _STARTING.add(starting_key)
             snapshot = (copy.deepcopy(m), copy.deepcopy(shot))
             replaced = copy.deepcopy(existing) if existing else None
             earlier_attempts = earlier
@@ -740,6 +787,7 @@ def tool_shot_run(client: Any, project: Any, kind: Any, shot_id: Any, take: Any,
                             "retake": is_retake, "planned_file": os.path.join(folder, save_as)}   # the saved name can differ: see files[0].saved_to
             return snap
         finally:
+            _STARTING.discard(starting_key)
             if not started:
                 _drop_take(pdir, kind, shot["id"], number, None, replaced)
     except Exception as exc:
@@ -765,6 +813,7 @@ def _drop_take(pdir: str, kind: str, sid: str, number: int, job_id: Optional[str
 def _shot_job(job: Dict[str, Any], handle: Any, ctx: Dict[str, Any], message: str, thread: str, max_wait: float,
               settle: float, idle: float, folder: str, save_as: str, parts: List[Dict[str, Any]], queue: float) -> None:
     _record_start(ctx, job)
+    dl._touch(job, _on_baseline=lambda baseline: _record_baseline(ctx, job, baseline))     # chat position saved before the message goes out
     dl._touch(job, _on_finish=lambda final: _record_end(ctx, final))     # runs inside _finish, before "done" is visible
     asked = _verdict_line(ctx["sid"], ctx["take"])
     try:
@@ -843,6 +892,21 @@ def _record_start(ctx: Dict[str, Any], job: Dict[str, Any]) -> None:
         pass
 
 
+def _record_baseline(ctx: Dict[str, Any], job: Dict[str, Any], baseline: Any) -> None:
+    """Save the chat and the position in it at which this take begins, as soon as it is known. Without this a take cut off
+    by a server stop has no chat position, and muse_shot_recover cannot look for its file."""
+    def put(m: Dict[str, Any]) -> None:
+        for take in m[KIND_KEY[ctx["kind"]]][ctx["sid"]]["takes"]:
+            if take["take"] == ctx["take"] and take.get("job_id") == job["job_id"] and take.get("state") == "running":
+                take["baseline_seq"] = baseline
+                if ctx.get("session_id"):
+                    take["session_id"] = ctx["session_id"]
+    try:
+        _mutate(ctx["pdir"], put)
+    except Exception:
+        pass
+
+
 def _record_end(ctx: Dict[str, Any], job: Dict[str, Any]) -> None:
     """Write the outcome of a take into shots.json. Never raises: a manifest problem must not lose the file."""
     try:
@@ -890,6 +954,7 @@ def _record_end(ctx: Dict[str, Any], job: Dict[str, Any]) -> None:
                     if recover and main:
                         take["recovered"] = True
                         take.pop("error", None)
+                        take.pop("orphaned", None)
                         try:
                             sent = datetime.fromisoformat(ctx["before"]["at"])
                             take["seconds_until_recovered"] = round((datetime.now(timezone.utc) - sent).total_seconds(), 1)
@@ -1009,7 +1074,7 @@ def tool_shot_recover(client: Any, project: Any, kind: Any, shot_id: Any, take: 
         if take is not None and (isinstance(take, bool) or not isinstance(take, int) or not 1 <= take <= 20):
             raise MCPInputError("take must be a whole number from 1 to 20")
         with _LOCK:
-            m = _load(pdir)
+            m = _load_reaped(pdir)
             shot = _shot(m, kind, shot_id)
             takes = shot.get("takes", [])
             if take is None:
@@ -1036,6 +1101,8 @@ def tool_shot_recover(client: Any, project: Any, kind: Any, shot_id: Any, take: 
             entry["at"] = _now()
             m["updated"] = _now()
             _save(pdir, m)
+            starting_key = (pdir, kind, shot["id"], number)
+            _STARTING.add(starting_key)
             ctx = {"pdir": pdir, "kind": kind, "sid": shot["id"], "take": number, "retake": bool(entry.get("retake")), "recover": True,
                    "session_id": entry["session_id"], "baseline_seq": entry["baseline_seq"],
                    "until_seq": min(later) if later else None, "before": before, "watch_seconds": watch,
@@ -1055,6 +1122,7 @@ def tool_shot_recover(client: Any, project: Any, kind: Any, shot_id: Any, take: 
                             "planned_file": os.path.join(folder, save_as)}
             return snap
         finally:
+            _STARTING.discard(starting_key)
             if not started:
                 def undo(m2: Dict[str, Any]) -> None:
                     for t in m2[KIND_KEY[kind]][shot["id"]]["takes"]:
@@ -1190,6 +1258,8 @@ def _take_row(t: Dict[str, Any]) -> Dict[str, Any]:
         row["measured"] = t["measured"]
     if t.get("recovered"):
         row["recovered"] = True
+    if t.get("orphaned"):
+        row["interrupted"] = True
     if t.get("state") in RECOVERABLE and t.get("baseline_seq") is not None and t.get("session_id"):
         row["can_recover"] = "muse_shot_recover may still fetch this take's file from Muse's chat"
     if t.get("warning"):
@@ -1203,8 +1273,7 @@ def _take_row(t: Dict[str, Any]) -> Dict[str, Any]:
 def tool_shots_status(project: Any) -> Dict[str, Any]:
     try:
         pdir = _project_dir(project)
-        with _LOCK:
-            m = _load(pdir)
+        m = _load_reaped(pdir)
         rows: List[Dict[str, Any]] = []
         selected_seconds = 0.0
         total_seconds = 0.0
