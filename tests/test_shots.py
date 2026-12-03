@@ -12,7 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_v2 import (Base, BytesFile, assistant_text, dl, presentation_image, real_webp,  # noqa: E402
-                     user_event)
+                     symlink_or_skip, user_event)
 from muse_mcp import shots  # noqa: E402
 
 
@@ -92,8 +92,7 @@ class AttachTests(Fast):
             fh.write(tiny_png())
         self.write("a/ok.png", tiny_png())
         self.write("a/tool.exe", b"MZ")
-        os.symlink(outside, os.path.join(self.root, "a", "link.png"))
-        bad = [outside, "../secret.png", "a/missing.png", "a/tool.exe", "a/link.png", "C:/x.png", "", 5]
+        bad = [outside, "../secret.png", "a/missing.png", "a/tool.exe", "C:/x.png", "", 5]
         for given in bad:
             with self.assertRaises(dl.MCPInputError, msg=repr(given)):
                 dl.load_attachments([given])
@@ -111,6 +110,10 @@ class AttachTests(Fast):
         res = dl.tool_generate(self.client, "x", None, 0, 1, 0.1, 0.2, False, attach=["a/tool.exe"])
         self.assertFalse(res["ok"])
         self.assertEqual(self.gw.opened, [])                       # nothing was sent
+        # last, because it is skipped where symlinks cannot be created: a link inside the root that leads outside
+        symlink_or_skip(self, outside, os.path.join(self.root, "a", "link.png"))
+        with self.assertRaises(dl.MCPInputError):
+            dl.load_attachments(["a/link.png"])
 
 
 class UploadSkipTests(Fast):

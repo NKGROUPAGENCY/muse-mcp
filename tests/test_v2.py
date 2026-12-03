@@ -21,6 +21,15 @@ from muse_mcp.client import MuseClient  # noqa: E402
 BLOCK = os.urandom(1024 * 1024)
 
 
+def symlink_or_skip(case, target, link):
+    """Create a symlink for a test, or skip the test where the OS refuses (Windows needs Developer Mode or admin)."""
+    try:
+        os.symlink(target, link)
+    except (OSError, NotImplementedError) as exc:
+        case.skipTest(f"cannot create symlinks here ({type(exc).__name__}); on Windows turn on Developer Mode "
+                      "or run as administrator to run this check")
+
+
 class VirtualFile:
     """A file of arbitrary size made by tiling a 1 MiB random block."""
 
@@ -488,14 +497,22 @@ class FolderTests(Base):
         self.put("workspace/a.mp4", 100)
         outside = os.path.join(self.tmp, "outside")
         os.makedirs(outside)
-        os.symlink(outside, os.path.join(self.root, "link"))
-        for bad in ["..", "../outside", "a/../../outside", outside, "/etc", "C:/Windows", "D:\\x", "a\\..\\..\\x",
-                    "link", "link/sub", "con", "a/nul.txt", "bad<name", "x:y", "trail.", "a?b"]:
-            res = dl.tool_download(self.client, "workspace/a.mp4", 5, False, dest=bad)
-            self.assertFalse(res["ok"], bad)
-            self.assertEqual(res["error"]["code"], "INVALID_ARGUMENT", bad)
-        self.assertEqual(os.listdir(outside), [])
-        self.assertEqual(self.gw.reads, 0)
+        bad_paths = ["..", "../outside", "a/../../outside", outside, "/etc", "C:/Windows", "D:\\x", "a\\..\\..\\x",
+                     "con", "a/nul.txt", "bad<name", "x:y", "trail.", "a?b"]
+
+        def assert_refused():
+            for bad in bad_paths:
+                res = dl.tool_download(self.client, "workspace/a.mp4", 5, False, dest=bad)
+                self.assertFalse(res["ok"], bad)
+                self.assertEqual(res["error"]["code"], "INVALID_ARGUMENT", bad)
+            self.assertEqual(os.listdir(outside), [])
+            self.assertEqual(self.gw.reads, 0)
+
+        assert_refused()
+        # last, because it is skipped where symlinks cannot be created: a link inside the root that leads outside
+        symlink_or_skip(self, outside, os.path.join(self.root, "link"))
+        bad_paths = ["link", "link/sub"]
+        assert_refused()
 
     def test_full_path_inside_root_is_accepted(self):
         self.put("workspace/a.mp4", 100)

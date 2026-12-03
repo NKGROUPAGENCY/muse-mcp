@@ -175,6 +175,10 @@ python scripts/smoke_test.py                  # read-only live check
 There is no automated live integration test. The smoke script only connects, reads identity and status, lists
 sessions and reads a small history window.
 
+Two of the tests create symlinks to prove that links leading outside the projects folder are refused. On Windows
+without Developer Mode or administrator rights Windows will not create symlinks, so those two tests are reported as
+skipped (the rest of each test still runs). Turn on Developer Mode to run them.
+
 ## Layout
 
 ```text
