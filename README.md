@@ -28,6 +28,10 @@ board, re-derive behaviour from a current Muse web bundle (see `docs/PROTOCOL.md
 
 ## Install
 
+**New to the command line? Follow [docs/SETUP_GUIDE.md](docs/SETUP_GUIDE.md).** It explains every step for Windows (and
+macOS in short), from installing `uv` to connecting Claude Desktop, with the check to make after each step and fixes
+for common errors. The section below is the short version for developers.
+
 Requires Python 3.10+ and Chrome. Node.js is needed once, for the cookie export.
 
 **macOS / Linux**

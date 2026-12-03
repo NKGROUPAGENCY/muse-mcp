@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- `docs/SETUP_GUIDE.md`: step-by-step setup for people who have never used a command line (uv, the program, Node.js and
+  agent-browser for the login export, Chrome remote debugging, Claude Desktop config, a safe first test, updating,
+  troubleshooting). Linked from the README.
+
 ## 0.2.1
 
 - **`muse_status` is compact.** Muse's `vm.health` payload is about 90 KB; the tool now returns every plain field, each
