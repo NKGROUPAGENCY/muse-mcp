@@ -1,0 +1,24 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+*.egg-info/
+build/
+dist/
+
+# Local secrets and state (never commit)
+cookies.txt
+agent-cookies.json
+config.json
+*.har
+
+# OS
+.DS_Store
+
+# Local media and project state (written when a download folder sits inside the checkout)
+.muse_manifest.json
+muse_usage_log.jsonl
+shots.json
+.pytest_cache/
+.idea/
+.vscode/
